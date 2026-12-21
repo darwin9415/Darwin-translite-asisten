@@ -41,7 +41,7 @@
 
   <div class="card">
     <div class="row">
-      <label for="lang" class="small" style="width:100%">Bahasa asing:</label>
+      <label for="lang" class="small" style="width:100%">Bahasa yang diucapkan (pilih bahasa asing):</label>
       <select id="lang"></select>
     </div>
     <div class="row dir" style="margin-top:10px">
@@ -65,7 +65,7 @@
   </div>
 
   <div class="small">
-    Catatan: terjemahan memakai layanan MyMemory (gratis, ada batas pemakaian harian). Mikrofon dijeda sementara saat suara terjemahan dibacakan agar tidak terdengar ulang. Untuk keperluan resmi, periksa hasil terjemahan dengan penerjemah manusia.
+    Catatan: pengenalan suara memakai bahasa yang Anda pilih di atas, karena browser tidak bisa mendeteksi bahasa ucapan secara otomatis. Bahasa teks hasil pengenalan dideteksi otomatis saat diterjemahkan. Terjemahan memakai Google Translate tidak resmi, jadi untuk keperluan resmi periksa hasilnya dengan penerjemah manusia.
   </div>
 </div>
 
@@ -84,7 +84,17 @@ const LANGS = {
   ms: { name: "Melayu",   rec: "ms-MY", mt: "ms" },
   nl: { name: "Belanda",  rec: "nl-NL", mt: "nl" },
   pt: { name: "Portugis", rec: "pt-PT", mt: "pt" },
-  it: { name: "Italia",   rec: "it-IT", mt: "it" }
+  it: { name: "Italia",   rec: "it-IT", mt: "it" },
+  th: { name: "Thailand", rec: "th-TH", mt: "th" },
+  vi: { name: "Vietnam",  rec: "vi-VN", mt: "vi" },
+  tr: { name: "Turki",    rec: "tr-TR", mt: "tr" },
+  pl: { name: "Polandia", rec: "pl-PL", mt: "pl" },
+  uk: { name: "Ukraina",  rec: "uk-UA", mt: "uk" },
+  sv: { name: "Swedia",   rec: "sv-SE", mt: "sv" },
+  fa: { name: "Persia",   rec: "fa-IR", mt: "fa" },
+  ur: { name: "Urdu",     rec: "ur-PK", mt: "ur" },
+  bn: { name: "Bengali",  rec: "bn-BD", mt: "bn" },
+  he: { name: "Ibrani",   rec: "he-IL", mt: "he" }
 };
 const ID = { name: "Indonesia", rec: "id-ID", mt: "id" };
 
@@ -93,7 +103,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 let dir = "fwd";          // fwd: asing -> Indonesia, rev: Indonesia -> asing
 let running = false;
-let pending = 0;          // jumlah ucapan yang masih dibacakan
+let pending = 0;
 let speaking = false;
 
 for (const [code, l] of Object.entries(LANGS)) {
@@ -106,6 +116,13 @@ $("lang").value = "en";
 function srcTgt() {
   const f = LANGS[$("lang").value];
   return dir === "fwd" ? { src: f, tgt: ID } : { src: ID, tgt: f };
+}
+
+function langName(code) {
+  if (!code) return "?";
+  if (code.startsWith("id")) return "Indonesia";
+  const k = Object.keys(LANGS).find(k => code === k || code.startsWith(k + "-"));
+  return k ? LANGS[k].name : code;
 }
 
 function setStatus(t) { $("status").textContent = t; }
@@ -182,17 +199,18 @@ function setDir(d) {
 }
 
 function restartRec() {
-  // hentikan sebentar agar onend memulai ulang dengan bahasa baru
   if (running && rec) rec.stop();
 }
 
+// Google Translate (tidak resmi, tanpa kunci). sl=auto: bahasa sumber dideteksi otomatis.
 async function translate(text, from, to) {
-  const url = "https://api.mymemory.translated.net/get?q=" +
-              encodeURIComponent(text) + "&langpair=" + from + "|" + to;
+  const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" +
+              from + "&tl=" + to + "&dt=t&q=" + encodeURIComponent(text);
   const r = await fetch(url);
+  if (!r.ok) throw new Error("HTTP " + r.status);
   const j = await r.json();
-  if (j.responseStatus !== 200) throw new Error(j.responseDetails || "Gagal");
-  return j.responseData.translatedText;
+  const out = j[0].map(seg => seg[0]).join("");
+  return { text: out, detected: j[2] || from };
 }
 
 function speak(text, tgt) {
@@ -215,7 +233,7 @@ function speak(text, tgt) {
   };
   u.onend = done;
   u.onerror = done;
-  speechSynthesis.speak(u);   // antrean otomatis, tidak dipotong
+  speechSynthesis.speak(u);
 }
 
 function addItem(srcText, tgt) {
@@ -231,19 +249,22 @@ function addItem(srcText, tgt) {
   b.onclick = () => speak(t.textContent, tgt);
   div.append(s, t, m, b);
   list.prepend(div);
-  return t;
+  return { t, m };
 }
 
 async function handleFinal(text) {
   if (!text) return;
   const { src, tgt } = srcTgt();
-  const out = addItem(text, tgt);
+  const { t, m } = addItem(text, tgt);
   try {
-    const translated = await translate(text, src.mt, tgt.mt);
-    out.textContent = translated;
-    speak(translated, tgt);
+    // Fwd: bahasa sumber dideteksi otomatis. Rev: sumbernya Indonesia.
+    const from = dir === "fwd" ? "auto" : src.mt;
+    const res = await translate(text, from, tgt.mt);
+    t.textContent = res.text;
+    m.textContent += " · Terdeteksi: " + langName(res.detected);
+    speak(res.text, tgt);
   } catch (err) {
-    out.textContent = "Gagal menerjemahkan: " + err.message;
+    t.textContent = "Gagal menerjemahkan: " + err.message;
   }
 }
 

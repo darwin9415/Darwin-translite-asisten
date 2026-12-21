@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Asisten Juru Bahasa</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #f4f6f8; color: #1d2430; min-height: 100vh;
+  }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  .card { background: #fff; border-radius: 14px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  select, button { font: inherit; border-radius: 10px; border: 1px solid #cbd3dd; padding: 10px 12px; background: #fff; }
+  select { flex: 1; min-width: 140px; }
+  .dir button { flex: 1; min-width: 130px; cursor: pointer; }
+  .dir button.active { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  .mic { width: 100%; padding: 16px; font-size: 18px; font-weight: 600; cursor: pointer; background: #1d9e5b; color: #fff; border: none; }
+  .mic.stop { background: #d64545; }
+  .mic:disabled { background: #9aa5b1; cursor: not-allowed; }
+  .status { font-size: 14px; color: #5a6675; margin-top: 10px; min-height: 20px; }
+  .interim { font-style: italic; color: #7a8594; min-height: 22px; margin-top: 6px; }
+  .item { border-top: 1px solid #e6eaf0; padding: 10px 0; }
+  .item:first-child { border-top: none; }
+  .src { font-size: 15px; color: #3a4452; }
+  .tr { font-size: 17px; font-weight: 600; margin-top: 4px; color: #0f5132; }
+  .meta { font-size: 12px; color: #8a94a3; margin-top: 4px; }
+  .replay { font-size: 13px; padding: 4px 10px; margin-top: 6px; }
+  .warn { background: #fff4e5; color: #8a4b00; border-radius: 10px; padding: 10px; font-size: 14px; display: none; }
+  .small { font-size: 12px; color: #6b7685; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎙️ Asisten Juru Bahasa</h1>
+
+  <div class="warn" id="unsupported">Browser ini tidak mendukung pengenalan suara. Gunakan Google Chrome di Android atau desktop.</div>
+
+  <div class="card">
+    <div class="row">
+      <label for="lang" class="small" style="width:100%">Bahasa asing:</label>
+      <select id="lang"></select>
+    </div>
+    <div class="row dir" style="margin-top:10px">
+      <button id="dirFwd" class="active">Asing → Indonesia</button>
+      <button id="dirRev">Indonesia → Asing</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <button id="micBtn" class="mic">Mulai Mendengarkan</button>
+    <div class="status" id="status">Siap. Tekan tombol untuk mulai.</div>
+    <div class="interim" id="interim"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between; margin-bottom:6px">
+      <strong>Riwayat</strong>
+      <button id="clearBtn" style="padding:6px 10px; font-size:13px">Hapus</button>
+    </div>
+    <div id="list"><div class="small">Belum ada percakapan.</div></div>
+  </div>
+
+  <div class="small">
+    Catatan: terjemahan memakai layanan MyMemory (gratis, ada batas pemakaian harian). Mikrofon dijeda sementara saat suara terjemahan dibacakan agar tidak terdengar ulang. Untuk keperluan resmi, periksa hasil terjemahan dengan penerjemah manusia.
+  </div>
+</div>
+
+<script>
+const LANGS = {
+  en: { name: "Inggris",  rec: "en-US", mt: "en" },
+  ar: { name: "Arab",     rec: "ar-SA", mt: "ar" },
+  zh: { name: "Mandarin", rec: "zh-CN", mt: "zh-CN" },
+  ja: { name: "Jepang",   rec: "ja-JP", mt: "ja" },
+  ko: { name: "Korea",    rec: "ko-KR", mt: "ko" },
+  fr: { name: "Prancis",  rec: "fr-FR", mt: "fr" },
+  de: { name: "Jerman",   rec: "de-DE", mt: "de" },
+  es: { name: "Spanyol",  rec: "es-ES", mt: "es" },
+  ru: { name: "Rusia",    rec: "ru-RU", mt: "ru" },
+  hi: { name: "Hindi",    rec: "hi-IN", mt: "hi" },
+  ms: { name: "Melayu",   rec: "ms-MY", mt: "ms" },
+  nl: { name: "Belanda",  rec: "nl-NL", mt: "nl" },
+  pt: { name: "Portugis", rec: "pt-PT", mt: "pt" },
+  it: { name: "Italia",   rec: "it-IT", mt: "it" }
+};
+const ID = { name: "Indonesia", rec: "id-ID", mt: "id" };
+
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let dir = "fwd";          // fwd: asing -> Indonesia, rev: Indonesia -> asing
+let running = false;
+let pending = 0;          // jumlah ucapan yang masih dibacakan
+let speaking = false;
+
+for (const [code, l] of Object.entries(LANGS)) {
+  const o = document.createElement("option");
+  o.value = code; o.textContent = l.name;
+  $("lang").appendChild(o);
+}
+$("lang").value = "en";
+
+function srcTgt() {
+  const f = LANGS[$("lang").value];
+  return dir === "fwd" ? { src: f, tgt: ID } : { src: ID, tgt: f };
+}
+
+function setStatus(t) { $("status").textContent = t; }
+
+let rec = null;
+if (SR) {
+  rec = new SR();
+  rec.continuous = true;
+  rec.interimResults = true;
+
+  rec.onresult = e => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) handleFinal(r[0].transcript.trim());
+      else interim += r[0].transcript;
+    }
+    $("interim").textContent = interim;
+  };
+
+  rec.onerror = e => {
+    if (e.error !== "aborted" && e.error !== "no-speech") setStatus("Error mikrofon: " + e.error);
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      running = false;
+      setStatus("Izin mikrofon ditolak. Izinkan mikrofon di pengaturan browser.");
+      updateBtn();
+    }
+  };
+
+  rec.onend = () => {
+    if (running && !speaking) setTimeout(startRec, 250);
+  };
+} else {
+  $("unsupported").style.display = "block";
+  $("micBtn").disabled = true;
+}
+
+function startRec() {
+  if (!running || speaking || !rec) return;
+  const { src } = srcTgt();
+  rec.lang = src.rec;
+  try {
+    rec.start();
+    setStatus("Mendengarkan (" + src.name + ")...");
+  } catch (e) { /* sudah berjalan */ }
+}
+
+function updateBtn() {
+  const b = $("micBtn");
+  b.textContent = running ? "Berhenti" : "Mulai Mendengarkan";
+  b.classList.toggle("stop", running);
+}
+
+function toggleMic() {
+  if (running) {
+    running = false;
+    if (rec) rec.stop();
+    speechSynthesis.cancel();
+    pending = 0; speaking = false;
+    $("interim").textContent = "";
+    setStatus("Berhenti.");
+  } else {
+    running = true;
+    startRec();
+  }
+  updateBtn();
+}
+
+function setDir(d) {
+  dir = d;
+  $("dirFwd").classList.toggle("active", d === "fwd");
+  $("dirRev").classList.toggle("active", d === "rev");
+  restartRec();
+}
+
+function restartRec() {
+  // hentikan sebentar agar onend memulai ulang dengan bahasa baru
+  if (running && rec) rec.stop();
+}
+
+async function translate(text, from, to) {
+  const url = "https://api.mymemory.translated.net/get?q=" +
+              encodeURIComponent(text) + "&langpair=" + from + "|" + to;
+  const r = await fetch(url);
+  const j = await r.json();
+  if (j.responseStatus !== 200) throw new Error(j.responseDetails || "Gagal");
+  return j.responseData.translatedText;
+}
+
+function speak(text, tgt) {
+  if (!("speechSynthesis" in window) || !text) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = tgt.rec;
+  const prefix = tgt.rec.slice(0, 2).toLowerCase();
+  const v = speechSynthesis.getVoices().find(v => v.lang.toLowerCase().startsWith(prefix));
+  if (v) u.voice = v;
+  pending++;
+  speaking = true;
+  if (rec) { try { rec.stop(); } catch (e) {} }
+  setStatus("Membacakan terjemahan...");
+  const done = () => {
+    pending = Math.max(0, pending - 1);
+    if (pending === 0) {
+      speaking = false;
+      if (running) { setStatus("Mendengarkan..."); setTimeout(startRec, 300); }
+    }
+  };
+  u.onend = done;
+  u.onerror = done;
+  speechSynthesis.speak(u);   // antrean otomatis, tidak dipotong
+}
+
+function addItem(srcText, tgt) {
+  const list = $("list");
+  if (list.firstElementChild && list.firstElementChild.classList.contains("small")) list.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "item";
+  const s = document.createElement("div"); s.className = "src"; s.textContent = srcText;
+  const t = document.createElement("div"); t.className = "tr"; t.textContent = "Menerjemahkan...";
+  const m = document.createElement("div"); m.className = "meta";
+  m.textContent = new Date().toLocaleTimeString("id-ID");
+  const b = document.createElement("button"); b.className = "replay"; b.textContent = "🔊 Ulangi";
+  b.onclick = () => speak(t.textContent, tgt);
+  div.append(s, t, m, b);
+  list.prepend(div);
+  return t;
+}
+
+async function handleFinal(text) {
+  if (!text) return;
+  const { src, tgt } = srcTgt();
+  const out = addItem(text, tgt);
+  try {
+    const translated = await translate(text, src.mt, tgt.mt);
+    out.textContent = translated;
+    speak(translated, tgt);
+  } catch (err) {
+    out.textContent = "Gagal menerjemahkan: " + err.message;
+  }
+}
+
+$("micBtn").onclick = toggleMic;
+$("dirFwd").onclick = () => setDir("fwd");
+$("dirRev").onclick = () => setDir("rev");
+$("lang").onchange = restartRec;
+$("clearBtn").onclick = () => {
+  $("list").innerHTML = '<div class="small">Belum ada percakapan.</div>';
+};
+</script>
+</body>
+</html>
